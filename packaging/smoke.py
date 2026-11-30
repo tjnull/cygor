@@ -1,6 +1,7 @@
 """Verify the exact installed Cygor artifact, including the SQLite-backed web UI."""
 
 import argparse
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -70,7 +71,7 @@ def main():
                     except (URLError, TimeoutError):
                         time.sleep(0.5)
                 assert "Cygor Web running" in run("web", "status")
-                with sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True) as connection:
+                with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as connection:
                     assert connection.execute("SELECT version_num FROM alembic_version").fetchone()
                 run("web", "stop")
                 server.wait(timeout=30)
