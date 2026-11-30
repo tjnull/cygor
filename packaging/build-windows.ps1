@@ -197,7 +197,8 @@ $metadataFlags = @(
 
 $pyinstallerArgs = @(
     "--onefile", "--clean", "--noconfirm", "--console", "--name", "cygor",
-    "--exclude-module", "gssapi"
+    "--exclude-module", "gssapi",
+    "--python-option", "X utf8"
 ) + $addData + $metadataFlags + $staticArg + $collectSubmodules + $hiddenImports + @("cygor_entry.py")
 
 & pyinstaller @pyinstallerArgs
