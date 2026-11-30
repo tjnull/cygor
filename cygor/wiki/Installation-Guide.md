@@ -239,6 +239,8 @@ tarballs, and Docker images, and checks the Windows x64 executable. macOS ARM64
 has source-install and web smoke coverage. It does not have a packaged release.
 Windows runs the web server in the foreground. `--daemon` and systemd service
 management require a compatible Unix host.
+The Windows executable uses native SSPI for SPNEGO and does not require a
+separate MIT Kerberos for Windows installation.
 
 ## Next Steps
 

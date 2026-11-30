@@ -129,7 +129,7 @@ $collectSubmodules = @(
     # CredRecon protocol libraries
     "--collect-submodules", "paramiko"
     "--collect-submodules", "ldap3"
-    "--collect-all", "gssapi"
+    "--collect-all", "sspilib"
     "--collect-submodules", "winrm"
     "--collect-submodules", "aardwolf"
 )
@@ -196,7 +196,8 @@ $metadataFlags = @(
 )
 
 $pyinstallerArgs = @(
-    "--onefile", "--clean", "--noconfirm", "--console", "--name", "cygor"
+    "--onefile", "--clean", "--noconfirm", "--console", "--name", "cygor",
+    "--exclude-module", "gssapi"
 ) + $addData + $metadataFlags + $staticArg + $collectSubmodules + $hiddenImports + @("cygor_entry.py")
 
 & pyinstaller @pyinstallerArgs
