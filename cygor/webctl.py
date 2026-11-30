@@ -51,13 +51,9 @@ LOG_FILE: Path
 #  Utility: Process Management
 # -----------------------------
 def _pid_is_running(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    from psutil import pid_exists
+
+    return pid > 0 and pid_exists(pid)
 
 
 def _read_pid() -> int | None:
@@ -332,7 +328,6 @@ def start(host: str, port: int, extra_args: list[str], load_dir: Optional[str],
     sudo_refresh_thread = None
     is_daemon = bool(os.environ.get("CYGOR_DAEMON_MODE"))
     log.divider()
-    log.info("Checking scan privileges (sudo access for masscan, nmap, naabu)")
 
     # Prompt for sudo password
     import getpass
@@ -361,7 +356,9 @@ def start(host: str, port: int, extra_args: list[str], load_dir: Optional[str],
 
     try:
         # First check if we're already root
-        if os.geteuid() == 0:
+        if os.name != "posix" or os.getenv("CYGOR_NO_SUDO") == "1":
+            log.info("Skipping sudo authentication")
+        elif os.geteuid() == 0:
             log.success("Already running as root - no sudo password needed")
             os.environ["CYGOR_SUDO_VALIDATED"] = "1"
         else:
@@ -471,7 +468,7 @@ def start(host: str, port: int, extra_args: list[str], load_dir: Optional[str],
         log.info(f"  Database: {db_info.database}")
         log.info(f"  User: {db_info.user}")
     else:
-        log.success("Using SQLite")
+        log.success(f"Using {db_info.backend}")
         log.info(f"  Database: {db_info.database}")
 
     # Initialize SQLAlchemy engine with the selected database
@@ -482,9 +479,6 @@ def start(host: str, port: int, extra_args: list[str], load_dir: Optional[str],
 
     # Set the database URL in environment so main.py uses the same database
     os.environ["CYGOR_DB_URL"] = db_info.url
-
-    if verbose > 1:
-        log.debug(f"Database URL: {db_info.url[:80]}...")
 
     log.success("Database ready for connections")
 
@@ -503,8 +497,11 @@ def start(host: str, port: int, extra_args: list[str], load_dir: Optional[str],
         db_summary["Host"] = f"{db_info.host}:{db_info.port}"
         db_summary["Database"] = db_info.database
         db_summary["User"] = db_info.user
-    else:
+    elif db_info.backend == "sqlite":
         db_summary["Database File"] = db_info.database
+    else:
+        db_summary["Host"] = db_info.host
+        db_summary["Database"] = db_info.database
 
     # Print summary
     print(f"\n{'═' * 80}")
@@ -541,6 +538,7 @@ def start(host: str, port: int, extra_args: list[str], load_dir: Optional[str],
 
     # Let uvicorn handle signals directly - don't interfere with its signal handling
     # This ensures clean shutdown on first CTRL+C
+    _write_pid(os.getpid())
     try:
         web_main.exec_argv(argv)
     except KeyboardInterrupt:
@@ -555,6 +553,9 @@ def start(host: str, port: int, extra_args: list[str], load_dir: Optional[str],
         import traceback
         traceback.print_exc()
         return 1
+    finally:
+        if _read_pid() == os.getpid():
+            _remove_pidfile()
 
     return 0
 
@@ -625,6 +626,11 @@ def exec_argv(argv: list[str]) -> None:
     """
     Entry point used by cygor.cli to delegate `cygor web ...`.
     """
+    global PID_FILE, LOG_FILE
+    from cygor.workspace import app_data_dir, app_log_dir
+
+    PID_FILE = app_data_dir() / "cygor-web.pid"
+    LOG_FILE = app_log_dir() / "cygor-web.log"
     parser = argparse.ArgumentParser(
         prog="cygor web",
         description="Manage the Cygor web interface server",
@@ -1007,6 +1013,8 @@ The command will display:
 
         # Handle daemon mode
         if args.daemon:
+            if os.name != "posix":
+                p_start.error("--daemon requires a POSIX system; use foreground web start")
             os.environ["CYGOR_DAEMON_MODE"] = "1"
             from cygor.service import daemonize
             daemonize()

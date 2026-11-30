@@ -1,333 +1,280 @@
 name: Cygor Build Pipeline
 
 on:
+  pull_request:
   workflow_dispatch:
     inputs:
       create_release:
-        description: 'Create GitHub Release'
-        required: false
+        description: Publish the checked-out version
         type: boolean
         default: false
-      release_tag:
-        description: 'Release tag (e.g., v1.0.0)'
-        required: false
-        type: string
   push:
-    tags:
-      - "v*"
+    tags: ['v*']
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      number: ${{ steps.version.outputs.number }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version=$(python3 -c 'import runpy; print(runpy.run_path("cygor/_version.py")["__version__"])')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag $GITHUB_REF_NAME does not match cygor/_version.py ($version)"
+            exit 1
+          fi
+          echo "number=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  test-source:
+    name: Source (${{ matrix.os }}, Python ${{ matrix.python }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+        include:
+          - os: ubuntu-24.04-arm
+            python: '3.13'
+          - os: macos-15
+            python: '3.13'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential libkrb5-dev
+      - if: runner.os == 'macOS'
+        run: |
+          brew install krb5
+          echo "$(brew --prefix krb5)/bin" >> "$GITHUB_PATH"
+      - name: Test installed CLI and web application
+        env:
+          VERSION: ${{ needs.version.outputs.number }}
+        run: |
+          python -m pip install '.[dev]'
+          python -m pip check
+          python -c 'from importlib.util import find_spec; assert find_spec("aardwolf") is None'
+          python packaging/smoke.py cygor "$VERSION"
+          python -m pytest
+
   build-linux:
-    name: Build Linux ${{ matrix.arch }} - ${{ matrix.format }}
-    runs-on: ubuntu-latest
+    name: Linux ${{ matrix.arch }} ${{ matrix.format }}
+    if: github.event_name != 'pull_request'
+    needs: [version, test-source]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        format: [deb, rpm, tarball]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            rpm_arch: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            rpm_arch: aarch64
+    env:
+      ARCH: ${{ matrix.arch }}
+      RPM_ARCH: ${{ matrix.rpm_arch }}
+      FORMAT: ${{ matrix.format }}
+      VERSION: ${{ needs.version.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build package
+        run: bash "packaging/build-$FORMAT.sh" --arch "$ARCH" --version "$VERSION"
+      - name: Install and test the exact package
+        id: smoke
+        run: |
+          case "$FORMAT" in
+            deb)
+              file="cygor_${VERSION}_${ARCH}.deb"
+              docker run --rm -v "$PWD:/test:ro" -w /test debian:bookworm \
+                bash -euc 'apt-get update -qq; apt-get install -y python3 "./$1"; python3 packaging/smoke.py cygor "$2"' \
+                _ "$file" "$VERSION"
+              ;;
+            rpm)
+              file="cygor-$VERSION-1.el9.$RPM_ARCH.rpm"
+              docker run --rm -v "$PWD:/test:ro" -w /test rockylinux:9 \
+                bash -euc 'dnf install -y epel-release; dnf install -y python3 "./$1"; python3 packaging/smoke.py cygor "$2"' \
+                _ "$file" "$VERSION"
+              ;;
+            tarball)
+              dir="cygor-$VERSION-linux-$ARCH"
+              file="$dir.tar.gz"
+              docker run --rm -v "$PWD:/test:ro" debian:bookworm \
+                bash -euc 'apt-get update -qq; apt-get install -y python3; tar xzf "/test/$1" -C /tmp; python3 /test/packaging/smoke.py "/tmp/$2/bin/cygor" "$3"' \
+                _ "$file" "$dir" "$VERSION"
+              ;;
+          esac
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-linux-${{ matrix.arch }}-${{ matrix.format }}
+          path: ${{ steps.smoke.outputs.file }}
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows x64 executable
+    needs: version
+    runs-on: windows-2025
+    env:
+      VERSION: ${{ needs.version.outputs.number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and test the exact zip
+        run: |
+          .\packaging\build-windows.ps1 -Version $env:VERSION
+          $unpacked = Join-Path $env:RUNNER_TEMP 'cygor-unpacked'
+          Expand-Archive "cygor-${env:VERSION}-windows-x64.zip" $unpacked
+          $exe = Get-ChildItem $unpacked -Filter cygor.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'The zip does not contain cygor.exe.' }
+          python packaging/smoke.py $exe.FullName $env:VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-windows-x64
+          path: cygor-${{ needs.version.outputs.number }}-windows-x64.zip
+          if-no-files-found: error
+
+  build-docker:
+    name: Docker ${{ matrix.arch }}
+    if: github.event_name != 'pull_request'
+    needs: [version, test-source]
+    runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
         include:
-          - arch: x64
-            format: deb
-            artifact: cygor-linux-x64-deb
-          - arch: x64
-            format: rpm
-            artifact: cygor-linux-x64-rpm
-          - arch: x64
-            format: tarball
-            artifact: cygor-linux-x64-tarball
-
-
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.version.outputs.number }}
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-
-      - name: Build Package
+      - uses: actions/checkout@v4
+      - name: Build and test the exact image
         run: |
-          ARCH_FLAG=amd64
-          if [[ "${GITHUB_REF_TYPE:-branch}" = "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION="1.1.0"
-          fi
-          chmod +x packaging/build-${{ matrix.format }}.sh
-          ./packaging/build-${{ matrix.format }}.sh --arch "$ARCH_FLAG" --version "$VERSION"
+          docker build --build-arg "TARGETARCH=$ARCH" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "cygor-ci:$ARCH" .
+          docker run --rm --network none --entrypoint python3 \
+            -v "$PWD/packaging/smoke.py:/smoke.py:ro" "cygor-ci:$ARCH" /smoke.py cygor "$VERSION"
+          docker save "cygor-ci:$ARCH" | gzip > "$ARCH.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Verify Build Output
+  test-database:
+    name: Database compatibility
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: sudo apt-get update && sudo apt-get install -y build-essential libkrb5-dev
+      - run: python -m pip install '.[all-databases]'
+      - run: bash packaging/test-databases.sh
+
+  test-rdp:
+    name: Live LockOn RDP screenshots
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: sudo apt-get update && sudo apt-get install -y build-essential libkrb5-dev freerdp2-x11 xvfb
+      - run: python -m pip install --only-binary=aardwolf '.[rdp]'
+      - run: bash packaging/test-rdp.sh
+
+  release:
+    name: Publish tested packages and images
+    needs: [version, build-linux, build-windows, build-docker, test-database, test-rdp]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.version.outputs.tag }}
+      PUBLISH_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.create_release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the release tag identifies this checkout
+        if: env.PUBLISH_RELEASE == 'true'
         run: |
-          FORMAT="${{ matrix.format }}"
-          ARCH="${{ matrix.arch }}"
-          if [[ "${GITHUB_REF_TYPE:-branch}" = "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION="1.1.0"
+          remote_tag=$(git ls-remote --tags origin "refs/tags/$TAG")
+          if [[ -n "$remote_tag" ]]; then
+            git fetch --no-tags origin "refs/tags/$TAG"
+            [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$GITHUB_SHA" ]]
           fi
-
-          DEB_ARCH="amd64"
-          RPM_ARCH="x86_64"
-
-          if [ "$FORMAT" = "deb" ]; then
-            FILE="cygor_${VERSION}_${DEB_ARCH}.deb"
-          elif [ "$FORMAT" = "rpm" ]; then
-            FILE="cygor-${VERSION}-1.el9.${RPM_ARCH}.rpm"
-          else
-            FILE="cygor-${VERSION}-linux-${DEB_ARCH}.tar.gz"
-          fi
-
-          if [ ! -f "$FILE" ]; then
-            echo "ERROR: $FILE was not created"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists"
             exit 1
           fi
-          echo "Build successful. File size:"
-          ls -lh "$FILE"
-
-      - name: Test Package Installation
-        run: |
-          FORMAT="${{ matrix.format }}"
-          ARCH="${{ matrix.arch }}"
-          if [[ "${GITHUB_REF_TYPE:-branch}" = "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION="1.1.0"
-          fi
-
-          PLATFORM="linux/amd64"
-          DEB_ARCH="amd64"
-          RPM_ARCH="x86_64"
-
-          if [ "$FORMAT" = "deb" ]; then
-            FILE="cygor_${VERSION}_${DEB_ARCH}.deb"
-            echo "=== Testing .deb package: $FILE ==="
-            docker run --rm --platform "$PLATFORM" -v "$PWD":/test -w /test debian:bookworm bash -c "apt-get update -qq && (dpkg -i $FILE || apt-get install -f -y) && (cygor -h || true) && dpkg -r cygor"
-          elif [ "$FORMAT" = "rpm" ]; then
-            FILE="cygor-${VERSION}-1.el9.${RPM_ARCH}.rpm"
-            echo "=== Testing .rpm package: $FILE ==="
-            docker run --rm --platform "$PLATFORM" -v "$PWD":/test -w /test rockylinux:9 bash -c "dnf install -y $FILE && (cygor -h || true) && dnf remove -y cygor" || echo "RPM test skipped"
-          else
-            FILE="cygor-${VERSION}-linux-${DEB_ARCH}.tar.gz"
-            echo "=== Testing tarball: $FILE ==="
-            docker run --rm --platform "$PLATFORM" -v "$PWD":/test -w /test debian:bookworm bash -c "tar xzf $FILE && cd cygor-${VERSION}-linux-${DEB_ARCH} && ./bin/cygor -h || true"
-          fi
-
-      - name: Upload Package
-        uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: |
-            *.deb
-            *.rpm
-            *.tar.gz
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 6
-
-  build-windows:
-    name: Build Windows x64 - EXE
-    runs-on: windows-latest
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+          pattern: package-*
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
         with:
-          python-version: '3.11'
-
-      - name: Build Windows Package
-        run: |
-          $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" -replace '^v', '' } else { "1.1.0" }
-          .\packaging\build-windows.ps1 -Version $version
-
-      - name: Upload Windows EXE
-        uses: actions/upload-artifact@v4
-        with:
-          name: cygor-windows-x64
-          path: cygor-*-windows-x64.zip
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 6
-
-  build-docker:
-    name: Build Docker Image (multi-arch)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GHCR
-        uses: docker/login-action@v3
+          pattern: image-*
+          path: images
+          merge-multiple: true
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository_owner }}/cygor
-          tags: |
-            type=ref,event=tag
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
-            type=raw,value=dev,enable=${{ github.ref_type != 'tag' }}
-
-      - name: Build and Push Docker Image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          push: true
-          platforms: linux/amd64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Test Docker Image
+      - name: Publish the verified images by digest
         run: |
-          echo "=== Testing Docker image ==="
-          docker run --rm ghcr.io/${{ github.repository_owner }}/cygor:dev -h || true
-          echo "Docker image test completed"
-
-  release:
-    name: Create GitHub Release
-    runs-on: ubuntu-latest
-    needs: [build-linux, build-windows, build-docker]
-    if: |
-      (github.event_name == 'workflow_dispatch' && inputs.create_release == true) ||
-      startsWith(github.ref, 'refs/tags/v')
-    steps:
-      - name: Download Linux x64 DEB
-        uses: actions/download-artifact@v4
-        with:
-          name: cygor-linux-x64-deb
-          path: dist/cygor-linux-x64-deb
-
-      - name: Download Linux x64 RPM
-        uses: actions/download-artifact@v4
-        with:
-          name: cygor-linux-x64-rpm
-          path: dist/cygor-linux-x64-rpm
-
-
-
-      - name: Download Linux x64 Tarball
-        uses: actions/download-artifact@v4
-        with:
-          name: cygor-linux-x64-tarball
-          path: dist/cygor-linux-x64-tarball
-
-
-      - name: Download Windows
-        uses: actions/download-artifact@v4
-        with:
-          name: cygor-windows-x64
-          path: dist/cygor-windows-x64
-
-      - name: List Downloaded Artifacts
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          publication=dev
+          if [[ "$PUBLISH_RELEASE" == true ]]; then publication="$TAG"; fi
+          for arch in amd64 arm64; do
+            docker load --input "images/$arch.tar.gz"
+            ref="$image:$publication-$arch"
+            docker tag "cygor-ci:$arch" "$ref"
+            docker push "$ref"
+            docker image inspect --format '{{index .RepoDigests 0}}' "$ref" > "$arch.digest"
+          done
+          tags=(-t "$image:$publication")
+          if [[ "$PUBLISH_RELEASE" == true ]]; then tags+=(-t "$image:latest"); fi
+          docker buildx imagetools create "${tags[@]}" "$(cat amd64.digest)" "$(cat arm64.digest)"
+      - name: Publish GitHub release
+        if: env.PUBLISH_RELEASE == 'true'
         run: |
-          echo "Downloaded artifacts:"
-          find dist -type f -ls
-          echo "=== Directory structure ==="
-          tree dist || find dist -print
+          (cd release && sha256sum -- * > SHA256SUMS.txt)
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          Includes Debian, RPM, and portable tarball packages for Linux AMD64
+          and ARM64, plus a portable Windows x64 executable. See the
+          [installation guide](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/cygor/wiki/Installation-Guide.md)
+          for platform prerequisites. Verify the archives using SHA256SUMS.txt.
 
-      - name: Organize Release Files
-        run: |
-          mkdir -p release
-          # Find files in nested artifact directories
-          find dist -type f \( -name "*.deb" -o -name "*.rpm" -o -name "*.zip" -o -name "*.tar.gz" \) -exec cp {} release/ \;
-          echo "=== Release files ==="
-          ls -lh release/ || echo "No files found!"
-          
-          if [ -z "$(ls -A release/)" ]; then
-            echo "ERROR: No release files found!"
-            exit 1
-          fi
-
-      - name: Generate Checksums
-        run: |
-          cd release
-          sha256sum * > SHA256SUMS.txt
-          echo "=== Generated Checksums ==="
-          cat SHA256SUMS.txt
-
-      - name: Determine Release Tag
-        id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            if [ -n "${{ inputs.release_tag }}" ]; then
-              TAG="${{ inputs.release_tag }}"
-            else
-              TAG="v$(date +%Y%m%d-%H%M%S)"
-            fi
-          else
-            TAG="${{ github.ref_name }}"
-          fi
-          echo "tag=${TAG}" >> $GITHUB_OUTPUT
-          # Bare version (no leading "v") for the artifact filenames in the notes.
-          echo "version=${TAG#v}" >> $GITHUB_OUTPUT
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          name: "Cygor Release ${{ steps.tag.outputs.tag }}"
-          draft: false
-          prerelease: ${{ contains(steps.tag.outputs.tag, 'alpha') || contains(steps.tag.outputs.tag, 'beta') || contains(steps.tag.outputs.tag, 'rc') }}
-          files: release/*
-          body: |
-            ## Cygor ${{ steps.tag.outputs.tag }}
-            
-            ### Installation
-            
-            #### Windows (.exe)
-            ```powershell
-            Invoke-WebRequest -Uri "https://github.com/${{ github.repository }}/releases/download/${{ steps.tag.outputs.tag }}/cygor-${{ steps.tag.outputs.version }}-windows-x64.zip" -OutFile cygor-windows-x64.zip
-            Expand-Archive -Path cygor-windows-x64.zip -DestinationPath .
-            .\cygor.exe -h
-            ```
-
-            #### Debian/Ubuntu (.deb)
-            ```bash
-            # x64
-            wget https://github.com/${{ github.repository }}/releases/download/${{ steps.tag.outputs.tag }}/cygor_${{ steps.tag.outputs.version }}_amd64.deb
-            sudo dpkg -i cygor_${{ steps.tag.outputs.version }}_amd64.deb
-            ```
-
-            #### RHEL/Rocky/Fedora (.rpm)
-            ```bash
-            wget https://github.com/${{ github.repository }}/releases/download/${{ steps.tag.outputs.tag }}/cygor-${{ steps.tag.outputs.version }}-1.el9.x86_64.rpm
-            sudo dnf install cygor-${{ steps.tag.outputs.version }}-1.el9.x86_64.rpm
-            ```
-
-            #### Any Linux (portable tarball)
-            ```bash
-            tar xzf cygor-${{ steps.tag.outputs.version }}-linux-amd64.tar.gz
-            cd cygor-${{ steps.tag.outputs.version }}-linux-amd64
-            sudo ./install-deps.sh
-            ./bin/cygor --help
-            ```
-
-            #### Docker
-            ```bash
-            docker pull ghcr.io/${{ github.repository_owner }}/cygor:${{ steps.tag.outputs.tag }}
-            docker pull ghcr.io/${{ github.repository_owner }}/cygor:latest
-            ```
-
-            ### Checksums
-            See `SHA256SUMS.txt` for file verification.
-
-            ### Packages Included
-            - `cygor-${{ steps.tag.outputs.version }}-windows-x64.zip` - Windows x86_64 executable
-            - `cygor_${{ steps.tag.outputs.version }}_amd64.deb` - Debian/Ubuntu x86_64 package
-            - `cygor-${{ steps.tag.outputs.version }}-1.el9.x86_64.rpm` - RHEL/Rocky/Fedora x86_64 package
-            - `cygor-${{ steps.tag.outputs.version }}-linux-amd64.tar.gz` - Portable Linux x86_64 tarball
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          Docker image: ghcr.io/${GITHUB_REPOSITORY,,}:$TAG
+          EOF
+          gh release create "$TAG" release/* --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/release-notes.md" --generate-notes

@@ -17,41 +17,42 @@ python3 --version
 # Debian/Ubuntu
 sudo apt-get install python3.11
 
-# Use specific version
-python3.11 -m pip install cygor
+# Use a specific version from the source checkout
+pipx install --python python3.11 .
 ```
 
 ### Permission Denied
 
 **Problem**: Permission errors during installation
 
-**Solution**:
-```bash
-# Use user installation (recommended)
-pip install --user cygor
+**Solution**: From a source checkout, use pipx or a virtual environment.
 
-# Or use pipx (isolated)
-pipx install cygor
+```bash
+# Use pipx (isolated)
+pipx install .
 
 # Or use virtual environment
 python3 -m venv cygor-env
 source cygor-env/bin/activate
-pip install cygor
+pip install .
 ```
+
+See the [installation guide](Installation-Guide.md#method-1-pipx-recommended)
+for the checkout and system prerequisites.
 
 ### Missing Dependencies
 
 **Problem**: Import errors or missing modules
 
-**Solution**:
-```bash
-# Reinstall with dependencies
-pip install --upgrade --force-reinstall cygor
+**Solution**: In the source checkout, reinstall with the same tool you used
+to install Cygor.
 
-# Or install from source
-git clone https://github.com/tjnull/cygor
-cd cygor
-pip install .
+```bash
+# For pipx
+pipx install --force .
+
+# For pip inside a virtual environment
+pip install --upgrade --force-reinstall .
 ```
 
 ## Scanning Issues

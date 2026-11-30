@@ -12,6 +12,7 @@ AutoReqProv:    no
 
 # nmap is in base repos on all RHEL/Fedora
 Requires:       nmap
+Requires:       libgcc, libstdc++
 
 # masscan needs EPEL on RHEL derivatives
 Suggests:       masscan

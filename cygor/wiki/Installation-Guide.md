@@ -4,7 +4,7 @@ This guide covers every way to install Cygor and the external tools its modules 
 
 ## Prerequisites
 
-- Python 3.10 or higher (tested through 3.13)
+- Python 3.10 or higher (Linux x86-64 is tested through 3.15)
 - Root/sudo privileges for scanning operations (Nmap raw sockets, Masscan)
 - Network access for downloading dependencies
 - Build toolchain and Kerberos headers — some dependencies (e.g. `gssapi` for Kerberos/WinRM) compile C extensions at install time:
@@ -21,14 +21,19 @@ sudo apt install -y build-essential python3-dev libkrb5-dev
 `pipx` installs Cygor into an isolated venv, avoiding dependency conflicts with system Python.
 
 ```bash
-# From source (until PyPI builds are published)
-git clone https://github.com/tjnull/cygor
+# From the branch with the optional Aardwolf dependency
+git clone --branch dev https://github.com/tjnull/cygor.git
 cd cygor
 pipx install .
 
 # Update after pulling latest changes
 pipx install --force .
 ```
+
+RDP screenshot capture uses the optional `aardwolf` package. To install it
+alongside Cygor from this checkout, use `pipx install '.[rdp]'` (or
+`pipx install --force '.[rdp]'` for an existing installation). Cygor can be
+installed without this extra; other screenshot modes do not require it.
 
 Verify:
 
@@ -146,6 +151,36 @@ cygor web start
 
 ## Troubleshooting
 
+### `aardwolf` fails to build (`can't find Rust compiler`)
+
+The `v1.1.0` tag requires `aardwolf` for all source installs. The `dev`
+branch makes it optional so it is only needed for native RDP screenshots.
+To install from a fresh checkout with the fix:
+
+```bash
+git clone --branch dev https://github.com/tjnull/cygor.git cygor-dev
+cd cygor-dev
+pipx install --force .
+```
+
+If you need RDP screenshots, install the RDP extra:
+
+```bash
+pipx install --force '.[rdp]'
+```
+
+On CPython 3.11 and newer, the extra selects `aardwolf` 0.2.17, which has a
+Linux x86-64 wheel for glibc 2.28 and newer. On CPython 3.10, the extra can
+use the older 0.2.13 wheel where available. Platforms without a matching
+wheel need Rust to compile Aardwolf:
+
+```bash
+python3 --version
+uname -m
+sudo apt install -y rustc cargo
+pipx install --force '.[rdp]'
+```
+
 ### Permission errors during scans
 Nmap/Masscan need raw-socket privileges:
 
@@ -180,8 +215,32 @@ python -m playwright install chromium
 sudo python -m playwright install-deps chromium
 ```
 
+For RDP, the `[rdp]` extra provides the headless Aardwolf backend. If it
+is missing or cannot get a frame, LockOn can use the FreeRDP X11 client with
+`Xvfb`. The fallback runs on a temporary display and does not need a desktop
+session. Linux AMD64 CI exercises Aardwolf against a FreeRDP server and the
+external FreeRDP client against XRDP. Windows RDP is a separate server target
+for the live capture check. Aardwolf 0.2.17 on Linux ARM64 requires a source
+build. The X11 fallback requires `Xvfb` and `xfreerdp` or `xfreerdp3` on PATH.
+
 ### Database
 Cygor auto-detects PostgreSQL; if not available it falls back to SQLite. No setup needed for SQLite. For PostgreSQL details see the **Docker Deployment Guide** (Compose ships one) or the README.
+
+The release checks exercise upgrades from Cygor 1.1.0 for SQLite and
+PostgreSQL, including persisted hosts, notes, and schedules. MariaDB is
+checked with a fresh schema and a read/write round trip. SQL Server and Oracle
+are preview backends and require a live schema and read/write check on the
+target server before use with production data.
+
+### Platform coverage
+
+The release pipeline builds and checks Linux AMD64 and ARM64 `.deb`, `.rpm`,
+tarballs, and Docker images, and checks the Windows x64 executable. macOS ARM64
+has source-install and web smoke coverage. It does not have a packaged release.
+Windows runs the web server in the foreground. `--daemon` and systemd service
+management require a compatible Unix host.
+The Windows executable uses native SSPI for SPNEGO and does not require a
+separate MIT Kerberos for Windows installation.
 
 ## Next Steps
 

@@ -82,8 +82,8 @@ if [ -d "cygor/webapp/static" ]; then
   STATIC_ARGS="--add-data cygor/webapp/static:cygor/webapp/static"
 fi
 
-# PyInstaller
-pyinstaller --onefile --clean --noconfirm --name cygor \
+# PyInstaller spec for the RPM's system runtime libraries
+pyi-makespec --onefile --name cygor \
   $STATIC_ARGS \
 INNER_HEADER
 
@@ -96,6 +96,11 @@ echo '' >> "$TMPSCRIPT"
 
 # Write inner script footer (with variable expansion for version/arch)
 cat >> "$TMPSCRIPT" << INNER_FOOTER
+
+# Use Rocky's compatible GCC runtimes instead of shadowing them with the
+# libraries from the build container's updated system packages.
+sed -i '/^pyz = PYZ/i a.binaries = [entry for entry in a.binaries if entry[0] not in {"libgcc_s.so.1", "libstdc++.so.6"}]' cygor.spec
+pyinstaller --clean --noconfirm cygor.spec
 
 chmod +x dist/cygor
 strip dist/cygor || true

@@ -24,6 +24,7 @@ import csv
 import json
 import os
 import re
+import select
 import shutil
 import socket
 import ssl
@@ -33,9 +34,11 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from subprocess import DEVNULL, PIPE, TimeoutExpired, run
+from subprocess import DEVNULL, PIPE, Popen, TimeoutExpired, run
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -713,17 +716,15 @@ async def _capture_web_screenshots(
 
 
 # ======================================================================
-# Native (pure-Python) capture backends for RDP / VNC / X11
+# Native capture backends for RDP / VNC / X11
 # ----------------------------------------------------------------------
 # These speak the protocol directly -- no external tools (xfreerdp/vncsnapshot)
-# and no local display/Xvfb -- and are auto-installed on first use, like the
-# Playwright browser. Each capture function tries the native backend first and
-# falls back to the external tool path if the library is unavailable or fails.
+# and no local display/Xvfb. VNC and X11 can install their backends on first
+# use. RDP uses the optional backend installed with the rdp extra.
 # ======================================================================
 _PIP_PKGS = {  # import name -> pip distribution name
     "asyncvnc": "asyncvnc",
     "Xlib": "python-xlib",
-    "aardwolf": "aardwolf",
 }
 
 
@@ -797,12 +798,14 @@ def _x11_capture_native(host: str, display: int, filepath: Path) -> Tuple[bool, 
 def _rdp_capture_native(host: str, port: int, user, password, domain, filepath: Path,
                         timeout: int, width: int = 1024, height: int = 768) -> Tuple[bool, str]:
     """Capture an RDP desktop with aardwolf. Returns (ok, info)."""
-    if not _ensure_pip_package("aardwolf"):
-        return False, "aardwolf unavailable"
     try:
         from aardwolf.commons.factory import RDPConnectionFactory
         from aardwolf.commons.iosettings import RDPIOSettings
         from aardwolf.commons.queuedata.constants import VIDEO_FORMAT
+    except ModuleNotFoundError as e:
+        if e.name == "aardwolf":
+            return False, "aardwolf unavailable (install Cygor with the rdp extra or install an RDP screenshot client)"
+        return False, f"aardwolf import: {str(e)[:80]}"
     except Exception as e:
         return False, f"aardwolf import: {str(e)[:80]}"
 
@@ -823,22 +826,24 @@ def _rdp_capture_native(host: str, port: int, user, password, domain, filepath: 
         ios.clipboard_use_pyperclip = False
         factory = RDPConnectionFactory.from_url(url, ios)
         conn = factory.get_connection(ios)
-        _, err = await asyncio.wait_for(conn.connect(), timeout=timeout)
-        if err is not None:
-            raise err
-        await asyncio.sleep(min(5, max(2, timeout - 2)))
-        ok = False
         try:
-            if getattr(conn, "desktop_buffer_has_data", False):
-                img = conn.get_desktop_buffer(VIDEO_FORMAT.PIL)
-                ok = _save_image(img, filepath)
+            deadline = asyncio.get_running_loop().time() + timeout
+            _, err = await asyncio.wait_for(conn.connect(), timeout=timeout)
+            if err is not None:
+                raise err
+            while asyncio.get_running_loop().time() < deadline:
+                if conn.desktop_buffer_has_data:
+                    return _save_image(conn.get_desktop_buffer(VIDEO_FORMAT.PIL), filepath)
+                await asyncio.sleep(0.25)
+            return False
         finally:
-            await conn.terminate()
-        return ok
+            with suppress(Exception):
+                await asyncio.wait_for(conn.terminate(), timeout=3)
     try:
-        return asyncio.run(_go()), "aardwolf"
+        ok = asyncio.run(_go())
+        return ok, "aardwolf" if ok else "aardwolf did not capture a desktop frame"
     except Exception as e:
-        return False, str(e)[:120]
+        return False, (str(e) or type(e).__name__)[:120]
 
 
 # ======================================================================
@@ -846,11 +851,68 @@ def _rdp_capture_native(host: str, port: int, user, password, domain, filepath: 
 # ======================================================================
 def _find_rdp_tool() -> Tuple[Optional[str], str]:
     """Find available RDP screenshot tool."""
-    for tool_name in ["rdpy-rdpscreenshot", "xfreerdp", "xfreerdp3", "rdesktop"]:
+    for tool_name in ["xfreerdp", "xfreerdp3", "rdpy-rdpscreenshot", "rdesktop"]:
         path = shutil.which(tool_name)
         if path:
             return path, tool_name.replace("-", "_")
     return None, "none"
+
+
+def _stop_capture_process(process: Popen) -> None:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def _capture_rdp_window(command, filepath: Path, width: int, height: int,
+                        timeout: int) -> Tuple[bool, str]:
+    """Run an X11 RDP client on a disposable display and capture its window."""
+    xvfb = shutil.which("Xvfb")
+    if not xvfb:
+        return False, "Xvfb is required for the external X11 RDP client"
+
+    from PIL import ImageGrab
+    from Xlib import X, display
+
+    deadline = time.monotonic() + timeout
+    with Popen([xvfb, "-displayfd", "1", "-nolisten", "tcp", "-screen", "0",
+                f"{width}x{height}x24"], stdout=PIPE, stderr=DEVNULL, text=True) as server:
+        try:
+            if not select.select([server.stdout], [], [], min(timeout, 5))[0]:
+                return False, "Xvfb did not start"
+            number = server.stdout.readline().strip()
+            if not number.isdigit():
+                return False, "Xvfb did not return a display number"
+            address = f":{number}"
+            screen = display.Display(address)
+            try:
+                with TemporaryFile() as errors, Popen(
+                    command, env={**os.environ, "DISPLAY": address},
+                    stdin=DEVNULL, stdout=DEVNULL, stderr=errors,
+                ) as client:
+                    try:
+                        visible_since = None
+                        while client.poll() is None and time.monotonic() < deadline:
+                            if any(window.get_attributes().map_state == X.IsViewable
+                                   for window in screen.screen().root.query_tree().children):
+                                visible_since = visible_since or time.monotonic()
+                                if time.monotonic() - visible_since >= 2:
+                                    frame = ImageGrab.grab(xdisplay=address)
+                                    if frame.getbbox() and _save_image(frame, filepath):
+                                        return True, "external RDP client"
+                            time.sleep(0.2)
+                        errors.seek(0)
+                        return False, errors.read(180).decode(errors="replace").strip() or "RDP client produced no desktop frame"
+                    finally:
+                        _stop_capture_process(client)
+            finally:
+                screen.close()
+        finally:
+            _stop_capture_process(server)
 
 
 def _capture_rdp_screenshot(
@@ -902,17 +964,11 @@ def _capture_rdp_screenshot(
         if not tool_path:
             pass  # no external tool; native attempt above is all we have
         elif tool in ("xfreerdp", "xfreerdp3"):
-            w, h = viewport.split("x") if "x" in viewport else (1024, 768)
             cmd = [
                 tool_path,
                 f"/v:{host}:{port}",
-                f"/size:{w}x{h}",
+                f"/size:{vw}x{vh}",
                 "/cert:ignore",
-                "/cert-tofu",
-                "/sec:any",
-                "/log-level:OFF",
-                f"/screenshot:{filepath}",
-                "/timeout:5000",
             ]
             if rdp_user:
                 cmd.append(f"/u:{rdp_user}")
@@ -925,48 +981,25 @@ def _capture_rdp_screenshot(
                 # "-sec-nla" is the correct flag for FreeRDP 2.x/3.x ("-nla"
                 # is rejected by the command-line parser).
                 cmd.append("-sec-nla")
-            proc = run(cmd, stdout=DEVNULL, stderr=PIPE, timeout=timeout, text=True)
-            success = filepath.exists()
-            ext_info = proc.stderr[:100] if proc.stderr else ""
+            success, ext_info = _capture_rdp_window(cmd, filepath, vw, vh, timeout)
         elif tool == "rdpy_rdpscreenshot":
-            cmd = [tool_path, f"{host}:{port}", str(shots_dir)]
-            proc = run(cmd, stdout=PIPE, stderr=PIPE, timeout=timeout, text=True)
-            # rdpy creates different filenames, check for them
-            for candidate in [filepath, shots_dir / f"{host}_{port}.png", shots_dir / f"{host}.png"]:
-                if candidate.exists() and candidate != filepath:
-                    candidate.rename(filepath)
+            with TemporaryDirectory(dir=shots_dir) as temp:
+                cmd = [tool_path, f"{host}:{port}", temp]
+                proc = run(cmd, stdout=PIPE, stderr=PIPE, timeout=timeout, text=True)
+                candidate = next(Path(temp).glob("*.png"), None)
+                if candidate and candidate.stat().st_size:
+                    candidate.replace(filepath)
                     success = True
-                    break
-            else:
-                success = filepath.exists()
-            ext_info = proc.stderr[:100] if proc.stderr else ""
+                ext_info = proc.stderr[:100] if proc.stderr else ""
         elif tool == "rdesktop":
-            w, h = viewport.split("x") if "x" in viewport else (1024, 768)
-            cmd = [tool_path, "-g", f"{w}x{h}", f"{host}:{port}"]
+            cmd = [tool_path, "-g", f"{vw}x{vh}", f"{host}:{port}"]
             if rdp_user:
                 cmd.extend(["-u", rdp_user])
             if rdp_pass:
                 cmd.extend(["-p", rdp_pass])
-            # rdesktop doesn't have a native screenshot flag, use with
-            # import (ImageMagick) to grab the window after a brief delay
-            import_tool = shutil.which("import")
-            if import_tool:
-                # Start rdesktop in background, capture after delay, then kill
-                import signal
-                proc = __import__("subprocess").Popen(
-                    cmd, stdout=DEVNULL, stderr=PIPE, env={**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0")},
-                )
-                time.sleep(min(8, timeout // 2))
-                try:
-                    run([import_tool, "-window", "root", str(filepath)],
-                        stdout=PIPE, stderr=PIPE, timeout=10, text=True,
-                        env={**os.environ, "DISPLAY": os.environ.get("DISPLAY", ":0")})
-                    success = filepath.exists()
-                finally:
-                    proc.send_signal(signal.SIGTERM)
-                    proc.wait(timeout=5)
-            else:
-                ext_info = "rdesktop requires ImageMagick 'import' for screenshots"
+            if rdp_domain:
+                cmd.extend(["-d", rdp_domain])
+            success, ext_info = _capture_rdp_window(cmd, filepath, vw, vh, timeout)
     except TimeoutExpired:
         ext_info = "Timeout"
     except Exception as e:
@@ -992,7 +1025,7 @@ def _capture_rdp_screenshot(
         if native_unusable:
             error = ext_info or nat_info or "capture failed"
         elif ext_info and ext_info[:60] != nat_info[:60]:
-            error = f"native: {nat_info}"
+            error = f"native: {nat_info}; external: {ext_info}"
         else:
             error = nat_info
         _print_status("RDP", target_str, "FAILED", Fore.RED)
@@ -1054,7 +1087,7 @@ def capture_rdp_screenshots(
     if tool_path:
         print(Fore.GREEN + f"[+] RDP tool: {tool} ({tool_path}); native backend tried first" + Style.RESET_ALL)
     else:
-        print(Fore.CYAN + "[i] No external RDP tool; using native backend (aardwolf)" + Style.RESET_ALL)
+        print(Fore.CYAN + "[i] No external RDP tool; RDP capture requires the rdp extra" + Style.RESET_ALL)
 
     results = []
     with ThreadPoolExecutor(max_workers=workers) as pool:

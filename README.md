@@ -56,14 +56,25 @@ sudo apt install -y build-essential python3-dev libkrb5-dev
 ```
 
 ```bash
-# Stable version:
-pipx install cygor
-
-# Install from source:
-git clone https://github.com/tjnull/cygor
+# Install from the branch with the optional Aardwolf dependency:
+git clone --branch dev https://github.com/tjnull/cygor.git
 cd cygor
 pipx install .
 ```
+
+LockOn uses `aardwolf` to capture RDP screenshots without a local display or
+an external RDP client. Install the `rdp` extra to enable this backend. If
+native capture is unavailable or fails, LockOn tries an installed external
+RDP screenshot client.
+
+The `v1.1.0` tag still requires Aardwolf during a source install. If that
+install fails while building Aardwolf, see the [installation troubleshooting
+guide](cygor/wiki/Installation-Guide.md#aardwolf-fails-to-build-cant-find-rust-compiler).
+
+To install the backend upfront from source, run `pipx install '.[rdp]'` (or
+`pipx install --force '.[rdp]'` if Cygor is already installed). If your
+platform has no matching wheel, install Rust first, for example with
+`sudo apt install rustc cargo` on Debian or Ubuntu.
 
 ## Deploying Cygor Using Docker
 

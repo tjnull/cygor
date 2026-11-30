@@ -11,7 +11,9 @@
 # standard build variables expected by the consuming build scripts.
 
 # ── Variables ────────────────────────────────────────────────────────────────
-CYGOR_VERSION="${CYGOR_VERSION:-1.0.0}"
+CYGOR_SOURCE_VERSION=$(python3 -c 'import runpy, sys; print(runpy.run_path(sys.argv[1])["__version__"])' \
+  "$(dirname "${BASH_SOURCE[0]}")/../cygor/_version.py")
+CYGOR_VERSION="${CYGOR_VERSION:-$CYGOR_SOURCE_VERSION}"
 CYGOR_PYTHON="python3.11"
 CYGOR_MAINTAINER="tjnull"
 CYGOR_DESCRIPTION="Cygor security enumeration tool"
@@ -22,7 +24,6 @@ CYGOR_LONG_DESC="Automated scanner and enumeration framework"
 PYINSTALLER_COLLECT_SUBMODULES=(
   # Core application
   --collect-submodules cygor
-  --collect-submodules pkg_resources
   # Web framework
   --collect-submodules fastapi
   --collect-submodules uvicorn
@@ -88,6 +89,8 @@ PYINSTALLER_HIDDEN_IMPORTS=(
 
 PYINSTALLER_ADD_DATA=(
   --add-data "cygor/webapp/templates:cygor/webapp/templates"
+  --add-data "cygor/webapp/alembic:cygor/webapp/alembic"
+  --add-data "cygor/wiki:cygor/wiki"
   --add-data "cygor/credrecon:cygor/credrecon"
 )
 
@@ -161,6 +164,10 @@ cygor_parse_args() {
     esac
   done
 
+  if [[ "$CYGOR_VERSION" != "$CYGOR_SOURCE_VERSION" ]]; then
+    echo "Version $CYGOR_VERSION does not match cygor/_version.py ($CYGOR_SOURCE_VERSION)" >&2
+    return 1
+  fi
   cygor_detect_arch "${ARCH:-}"
 }
 

@@ -11,7 +11,7 @@ ENV CYGOR_PORT=8080 \
 ENV APPLICATION_HOME=/opt/cygor
 
 # Set the PATH variable so /root/.local/bin is included in it.
-# This is needed for "uv tool install . -e", which is executed later.
+# This is where uv puts the cygor executable.
 ENV PATH=/root/.local/bin:$PATH
 
 WORKDIR $APPLICATION_HOME
@@ -74,15 +74,14 @@ RUN NAABU_VERSION="2.4.0" && \
     chmod +x /usr/local/bin/naabu && \
     rm /tmp/naabu.zip
 
-# Copy pyproject.toml to the container
-COPY pyproject.toml $APPLICATION_HOME
+# Copy the package metadata and the files it references.
+COPY pyproject.toml README.md LICENSE ./
 
 # Copy cygor's files to the container:
 COPY cygor/ $APPLICATION_HOME/cygor/
 
-# Install cygor's dependencies then cygor using uv:
-RUN uv sync
-RUN uv tool install . -e --force
+# Keep the tool editable for the development source bind mount.
+RUN uv tool install --editable .
 
 # Expose the default port:
 # This can be overridden by updating the CYGOR_PORT environment variable

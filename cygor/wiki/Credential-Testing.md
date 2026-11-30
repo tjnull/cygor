@@ -20,7 +20,7 @@ CredRecon supports **27 protocols** across the following categories:
 | Category | Protocols |
 |----------|-----------|
 | **Web** | HTTP/HTTPS (Basic Auth, Digest Auth, Form-based) |
-| **Remote Access** | SSH (password, key, certificate, bad key detection), RDP, VNC, Telnet, WinRM/WinRM-SSL |
+| **Remote Access** | SSH (password, key, certificate, bad key detection), RDP (service detection only), VNC, Telnet, WinRM/WinRM-SSL |
 | **File Transfer** | FTP, SMB (password + NTLM pass-the-hash) |
 | **SQL Databases** | MySQL, PostgreSQL, MSSQL |
 | **NoSQL Databases** | MongoDB, Redis, Elasticsearch, CouchDB, InfluxDB, Cassandra, Neo4j, Memcached |
@@ -270,9 +270,6 @@ pip install impacket
 
 # Database clients
 pip install pymysql psycopg2 pymssql pymongo redis
-
-# RDP support
-pip install aardwolf
 ```
 
 ### Connection Timeouts
