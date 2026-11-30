@@ -2,6 +2,7 @@
 queryable facts) and the protocol-keyed merge that keeps auto-dispatch from
 overwriting one protocol's results with the next."""
 import asyncio
+import builtins
 import json
 
 from cygor.modules import lockon as L
@@ -79,6 +80,40 @@ def test_native_capture_helpers_present_and_save(tmp_path):
     import numpy as np
     out2 = tmp_path / "shot2.png"
     assert L._save_image(np.zeros((8, 8, 3), dtype="uint8"), out2) is True
+
+
+def test_rdp_without_aardwolf_uses_external_client(monkeypatch, tmp_path):
+    original_import = builtins.__import__
+
+    def import_without_aardwolf(name, *args, **kwargs):
+        if name.startswith("aardwolf."):
+            raise ModuleNotFoundError("No module named 'aardwolf'", name="aardwolf")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_aardwolf)
+    monkeypatch.setattr(L, "_check_port_open", lambda *_: True)
+    calls = []
+
+    def run_client(command, filepath, width, height, timeout):
+        calls.append(command[0])
+        assert not any(arg.startswith("/screenshot:") for arg in command)
+        filepath.write_bytes(b"screenshot")
+        return True, "external client"
+
+    monkeypatch.setattr(L, "_capture_rdp_window", run_client)
+    missing_client = L._capture_rdp_screenshot(
+        "127.0.0.1", 3389, tmp_path, "none", None, 10, "1024x768",
+    )
+    assert missing_client["status"] == "FAILED"
+    assert "rdp extra" in missing_client["error"]
+    assert not calls
+
+    external_client = L._capture_rdp_screenshot(
+        "127.0.0.1", 3389, tmp_path, "xfreerdp", "/test/xfreerdp", 10, "1024x768",
+    )
+    assert external_client["status"] == "SUCCESS"
+    assert (tmp_path / external_client["screenshot_file"]).is_file()
+    assert calls == ["/test/xfreerdp"]
 
 
 # ----------------------------------------------------------------------

@@ -19,7 +19,7 @@ Supported Protocols (27):
 - MySQL, PostgreSQL, MSSQL, MongoDB, Redis
 - Elasticsearch, CouchDB, InfluxDB, Cassandra, Neo4j, Memcached
 - SMTP/SMTPS, IMAP/IMAPS, POP3/POP3S
-- RDP (socket detection + NLA/CredSSP with aardwolf)
+- RDP (service detection only)
 - VNC (Virtual Network Computing)
 - WinRM/WinRM-SSL (Windows Remote Management)
 - LDAP/LDAPS (Simple bind + NTLM)
@@ -174,12 +174,6 @@ try:
     from neo4j import GraphDatabase as Neo4jDriver
 except ImportError:
     Neo4jDriver = None
-
-# RDP full auth support (optional - falls back to socket detection)
-try:
-    from aardwolf.connection import RDPConnection as AardwolfRDP
-except ImportError:
-    AardwolfRDP = None
 
 # Colorama for CLI output
 try:
@@ -4764,7 +4758,7 @@ cygor credrecon --sync -i targets.txt
 
 {Fore.CYAN}Notes:{Style.RESET_ALL}
   - SMB supports pass-the-hash via --smb-hash and domain auth via --domain
-  - RDP detects service availability (full NLA/CredSSP auth with aardwolf library)
+  - RDP checks service availability only
   - VNC supports password authentication and detects unauthenticated instances
   - LDAP supports both simple bind and NTLM authentication
   - IPMI probes BMC/iLO/iDRAC management interfaces (port 623/UDP)

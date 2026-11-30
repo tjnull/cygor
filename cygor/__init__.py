@@ -10,7 +10,7 @@ Subcommands:
 from pathlib import Path
 import sys
 
-__version__ = "1.0.0"
+from ._version import __version__
 
 _pkg_root = Path(__file__).resolve().parent
 if str(_pkg_root) not in sys.path:

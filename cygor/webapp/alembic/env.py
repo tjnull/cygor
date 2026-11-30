@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, make_url, pool
+from sqlalchemy.engine import URL
 from alembic import context
 
 # Ensure the project root is importable
@@ -27,13 +28,15 @@ if config.config_file_name is not None:
 target_metadata = SQLModel.metadata
 
 
-def _sync_url(url: str) -> str:
+def _sync_url(url: str) -> URL:
     """Convert async driver URLs to sync equivalents for Alembic."""
-    return (
-        url
-        .replace("postgresql+asyncpg", "postgresql+psycopg2")
-        .replace("sqlite+aiosqlite", "sqlite")
-    )
+    parsed = make_url(url)
+    sync_drivers = {
+        "postgresql+asyncpg": "postgresql+psycopg",
+        "postgresql+psycopg_async": "postgresql+psycopg",
+        "sqlite+aiosqlite": "sqlite",
+    }
+    return parsed.set(drivername=sync_drivers.get(parsed.drivername, parsed.drivername))
 
 
 def run_migrations_offline() -> None:
@@ -53,6 +56,11 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode (connect to DB)."""
+    connection = config.attributes.get("connection")
+    if connection is not None:
+        _run_migrations(connection)
+        return
+
     url = _sync_url(get_database_url())
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
@@ -62,14 +70,18 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            compare_type=True,
-            render_as_batch=True,  # SQLite compatibility
-        )
-        with context.begin_transaction():
-            context.run_migrations()
+        _run_migrations(connection)
+
+
+def _run_migrations(connection) -> None:
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        compare_type=True,
+        render_as_batch=True,  # SQLite compatibility
+    )
+    with context.begin_transaction():
+        context.run_migrations()
 
 
 if context.is_offline_mode():

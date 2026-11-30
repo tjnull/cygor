@@ -10,15 +10,15 @@
     bundled in the zip).
 
 .PARAMETER Version
-    Cygor version string (default: 1.0.0)
+    Cygor version string from cygor/_version.py
 
 .EXAMPLE
     .\packaging\build-windows.ps1
-    .\packaging\build-windows.ps1 -Version 2.0.0
+    .\packaging\build-windows.ps1
 #>
 
 param(
-    [string]$Version = "1.0.0"
+    [string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +26,10 @@ $ErrorActionPreference = 'Stop'
 # ── Variables ────────────────────────────────────────────────────────────────
 $ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = Split-Path -Parent $ScriptDir
+$sourceVersion = & python -c "import runpy, sys; print(runpy.run_path(sys.argv[1])['__version__'])" (Join-Path $ProjectRoot 'cygor/_version.py')
+if ($LASTEXITCODE -ne 0) { throw 'Could not read the Cygor version using Python.' }
+if ($Version -and $Version -ne $sourceVersion) { throw "Version $Version does not match cygor/_version.py ($sourceVersion)." }
+$Version = $sourceVersion
 $ReleaseDir  = "cygor-windows-x64"
 $ZipFile     = "cygor-${Version}-windows-x64.zip"
 
@@ -125,10 +129,12 @@ $collectSubmodules = @(
     # CredRecon protocol libraries
     "--collect-submodules", "paramiko"
     "--collect-submodules", "ldap3"
+    "--collect-all", "gssapi"
+    "--collect-submodules", "winrm"
     "--collect-submodules", "aardwolf"
 )
 
-# Hidden imports (same as build-common.sh EXCEPT gssapi and winrm - not available on Windows)
+# Hidden imports
 $hiddenImports = @(
     # Scanning / parsing
     "--hidden-import", "libnmap.parser"
@@ -152,7 +158,7 @@ $hiddenImports = @(
     # Crypto / auth
     "--hidden-import", "cryptography"
     "--hidden-import", "OpenSSL"
-    # System / utilities (gssapi excluded - not available on Windows)
+    # System / utilities
     "--hidden-import", "paramiko"
     "--hidden-import", "psutil"
     "--hidden-import", "pytz"
@@ -173,6 +179,8 @@ $hiddenImports = @(
 # Add-data (Windows uses ; separator)
 $addData = @(
     "--add-data", "cygor/webapp/templates;cygor/webapp/templates"
+    "--add-data", "cygor/webapp/alembic;cygor/webapp/alembic"
+    "--add-data", "cygor/wiki;cygor/wiki"
     "--add-data", "cygor/credrecon;cygor/credrecon"
 )
 

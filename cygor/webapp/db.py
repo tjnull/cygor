@@ -407,9 +407,7 @@ async def _stamp_alembic_head():
     try:
         from alembic.config import Config
         from alembic import command
-        import asyncio
-
-        def _stamp():
+        def _stamp(connection):
             # Build the config in code rather than reading alembic.ini: the ini
             # lives at the repo root and isn't shipped in the installed package,
             # but the migration env (env.py + versions/) is packaged under
@@ -419,9 +417,11 @@ async def _stamp_alembic_head():
                 "script_location",
                 str(Path(__file__).resolve().parent / "alembic"),
             )
+            alembic_cfg.attributes["connection"] = connection
             command.stamp(alembic_cfg, "head")
 
-        await asyncio.get_running_loop().run_in_executor(None, _stamp)
+        async with engine.begin() as conn:
+            await conn.run_sync(_stamp)
         logging.getLogger(__name__).info("Alembic stamped at head")
     except Exception as e:
         logging.getLogger(__name__).warning(f"Alembic stamp skipped: {e}")
@@ -509,26 +509,34 @@ async def _migrate_host_tracking_fields():
             if "postgresql" in db_url.lower():
                 # PostgreSQL migration
                 check_query = text("""
-                    SELECT column_name
+                    SELECT column_name, data_type
                     FROM information_schema.columns
-                    WHERE table_name = 'host'
+                    WHERE table_schema = current_schema() AND table_name = 'host'
                 """)
                 result = await conn.execute(check_query)
-                existing_columns = {row[0] for row in result.fetchall()}
+                existing_columns = dict(result.fetchall())
 
                 if 'first_seen' not in existing_columns:
                     await conn.execute(text("""
                         ALTER TABLE host
-                        ADD COLUMN first_seen TIMESTAMP
+                        ADD COLUMN first_seen TIMESTAMP WITH TIME ZONE
                     """))
                     logging.debug("Added first_seen column to host table")
 
                 if 'last_seen' not in existing_columns:
                     await conn.execute(text("""
                         ALTER TABLE host
-                        ADD COLUMN last_seen TIMESTAMP
+                        ADD COLUMN last_seen TIMESTAMP WITH TIME ZONE
                     """))
                     logging.debug("Added last_seen column to host table")
+
+                # Releases that used naive storage wrote UTC wall-clock values.
+                for column in ("first_seen", "last_seen"):
+                    if existing_columns.get(column) == "timestamp without time zone":
+                        await conn.execute(text(f"""
+                            ALTER TABLE host ALTER COLUMN {column} TYPE TIMESTAMP WITH TIME ZONE
+                            USING {column} AT TIME ZONE 'UTC'
+                        """))
 
                 if 'scan_count' not in existing_columns:
                     await conn.execute(text("""

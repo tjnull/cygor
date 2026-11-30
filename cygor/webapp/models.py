@@ -1,8 +1,12 @@
 from typing import List, Optional, Dict, Any
 from datetime import datetime, date
 from sqlmodel import SQLModel, Field, Relationship, Column
-from sqlalchemy import JSON, Text, Index, LargeBinary
+from sqlalchemy import JSON, DateTime, Text, Index, LargeBinary
 from sqlalchemy.dialects.postgresql import JSONB
+
+
+# Explicit DateTime columns preserve the existing timezone-naive storage.
+# Host scan timestamps use SQLModel's UTC-aware type.
 
 
 class NoteHostLink(SQLModel, table=True):
@@ -48,8 +52,8 @@ class HostTag(SQLModel, table=True):
 
     id: Optional[int] = Field(default=None, primary_key=True)
     host_id: int = Field(foreign_key="host.id", index=True)
-    tag_name: str = Field(max_length=100, index=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    tag_name: str = Field(max_length=100)
+    created_at: datetime = Field(default_factory=datetime.utcnow, sa_type=DateTime)
     created_by: Optional[int] = Field(default=None, index=True)
 
     host: "Host" = Relationship(back_populates="tags")
@@ -75,8 +79,8 @@ class Note(SQLModel, table=True):
     pinned: bool = Field(default=False, index=True)
     archived: bool = Field(default=False, index=True)
     created_by: Optional[int] = Field(default=None, index=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
-    updated_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=datetime.utcnow, index=True, sa_type=DateTime)
 
     # Hosts this note references (many-to-many via NoteHostLink)
     hosts: List["Host"] = Relationship(back_populates="notes", link_model=NoteHostLink)
@@ -102,7 +106,7 @@ class NoteAttachment(SQLModel, table=True):
     size: int = Field(default=0)
     data: bytes = Field(sa_column=Column(LargeBinary))
     created_by: Optional[int] = Field(default=None, index=True)
-    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True, sa_type=DateTime)
 
 
 class Port(SQLModel, table=True):
@@ -243,11 +247,11 @@ class SavedSearch(SQLModel, table=True):
 
     # Usage tracking
     use_count: int = Field(default=0)
-    last_used: Optional[datetime] = Field(default=None)
+    last_used: Optional[datetime] = Field(default=None, sa_type=DateTime)
 
     # Timestamps
-    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=datetime.utcnow, sa_type=DateTime)
 
 
 class Finding(SQLModel, table=True):
@@ -274,7 +278,7 @@ class Finding(SQLModel, table=True):
     evidence: Optional[str] = Field(default=None, sa_column=Column(Text))
     command: Optional[str] = Field(default=None, sa_column=Column(Text))
 
-    detected_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    detected_at: datetime = Field(default_factory=datetime.utcnow, index=True, sa_type=DateTime)
 
 
 class ScheduledTask(SQLModel, table=True):
@@ -316,16 +320,16 @@ class ScheduledTask(SQLModel, table=True):
     is_paused: bool = Field(default=False, index=True)
 
     # Execution Tracking
-    next_run: Optional[datetime] = Field(default=None, index=True)
-    last_run: Optional[datetime] = Field(default=None, index=True)
+    next_run: Optional[datetime] = Field(default=None, index=True, sa_type=DateTime)
+    last_run: Optional[datetime] = Field(default=None, index=True, sa_type=DateTime)
     last_run_status: Optional[str] = Field(default=None, index=True)  # 'success', 'failed', 'running', 'queued'
     last_task_id: Optional[str] = Field(default=None)  # Reference to last executed task
     run_count: int = Field(default=0)
 
     # Limits & Constraints (optional)
     max_runs: Optional[int] = Field(default=None)  # Null = unlimited
-    start_date: Optional[datetime] = Field(default=None)
-    end_date: Optional[datetime] = Field(default=None)
+    start_date: Optional[datetime] = Field(default=None, sa_type=DateTime)
+    end_date: Optional[datetime] = Field(default=None, sa_type=DateTime)
 
     # Concurrency Control
     allow_concurrent: bool = Field(default=False)  # Allow overlap with previous runs
@@ -348,8 +352,8 @@ class ScheduledTask(SQLModel, table=True):
     stall_timeout_seconds: Optional[int] = Field(default=None)  # Kill if no output for this long, None = disabled
 
     # Timestamps
-    created_at: datetime = Field(default_factory=datetime.utcnow, index=True)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=datetime.utcnow, index=True, sa_type=DateTime)
+    updated_at: datetime = Field(default_factory=datetime.utcnow, sa_type=DateTime)
 
     # APScheduler job ID (internal tracking)
     apscheduler_job_id: Optional[str] = Field(default=None, unique=True, index=True)
@@ -379,9 +383,9 @@ class ScheduledTaskHistory(SQLModel, table=True):
     status: str = Field(index=True)  # 'success', 'failed', 'running', 'queued', 'skipped'
 
     # Timing
-    scheduled_time: datetime = Field(index=True)  # When it was supposed to run
-    started_at: Optional[datetime] = Field(default=None)  # When it actually started
-    completed_at: Optional[datetime] = Field(default=None)  # When it finished
+    scheduled_time: datetime = Field(index=True, sa_type=DateTime)  # When it was supposed to run
+    started_at: Optional[datetime] = Field(default=None, sa_type=DateTime)  # When it actually started
+    completed_at: Optional[datetime] = Field(default=None, sa_type=DateTime)  # When it finished
     duration_seconds: Optional[float] = Field(default=None)  # Execution duration
 
     # Result Information
@@ -420,10 +424,10 @@ class RunningTaskRecord(SQLModel, table=True):
     scheduled_task_id: Optional[int] = Field(default=None, foreign_key="scheduled_task.id")
     task_type: str = Field(default="scan")  # scan, module, credrecon, etc.
     pid: Optional[int] = Field(default=None)  # OS process ID for cleanup
-    started_at: datetime = Field(default_factory=datetime.utcnow)
+    started_at: datetime = Field(default_factory=datetime.utcnow, sa_type=DateTime)
     hostname: Optional[str] = Field(default=None)  # Machine hostname for multi-node
     metadata_json: Optional[str] = Field(default=None, sa_column=Column(JSON))  # Extra context
-    last_output_at: Optional[datetime] = Field(default=None)  # For watchdog: last time output was produced
+    last_output_at: Optional[datetime] = Field(default=None, sa_type=DateTime)  # For watchdog: last time output was produced
 
 
 # =============================================================================
@@ -445,8 +449,8 @@ class EnrichmentRun(SQLModel, table=True):
     task_id: Optional[str] = Field(default=None, index=True, max_length=100)
 
     # When the run started / finished. completed_at == NULL means in-progress.
-    started_at: datetime = Field(default_factory=datetime.utcnow, index=True)
-    completed_at: Optional[datetime] = Field(default=None, index=True)
+    started_at: datetime = Field(default_factory=datetime.utcnow, index=True, sa_type=DateTime)
+    completed_at: Optional[datetime] = Field(default=None, index=True, sa_type=DateTime)
 
     # Source of truth on disk (<workspace>/enrich/enrichment-<ts>.json). The
     # field itself is just a stored path string -- the directory name is
@@ -512,7 +516,7 @@ class EnrichmentFinding(SQLModel, table=True):
     # Null for IOCs cygor hasn't seen in its scan database.
     host_id: Optional[int] = Field(default=None, foreign_key="host.id", index=True)
 
-    enriched_at: datetime = Field(default_factory=datetime.utcnow, index=True)
+    enriched_at: datetime = Field(default_factory=datetime.utcnow, index=True, sa_type=DateTime)
 
     run: "EnrichmentRun" = Relationship(back_populates="findings")
 
@@ -527,7 +531,7 @@ class AppSettings(SQLModel, table=True):
     key: str = Field(primary_key=True, max_length=100)
     value: Optional[str] = Field(default=None, sa_column=Column(Text))
     description: Optional[str] = Field(default=None, max_length=500)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow, sa_type=DateTime)
 
 # =============================================================================
 # Device Fingerprinting Models
@@ -600,8 +604,8 @@ class DeviceInfo(SQLModel, table=True):
     samba_version: Optional[str] = Field(default=None)  # Samba version if Linux
 
     # Timestamps
-    first_fingerprinted: datetime = Field(default_factory=datetime.utcnow, index=True)
-    last_fingerprinted: datetime = Field(default_factory=datetime.utcnow, index=True)
+    first_fingerprinted: datetime = Field(default_factory=datetime.utcnow, index=True, sa_type=DateTime)
+    last_fingerprinted: datetime = Field(default_factory=datetime.utcnow, index=True, sa_type=DateTime)
     fingerprint_count: int = Field(default=1)  # Number of times fingerprinted
 
     # Relationship

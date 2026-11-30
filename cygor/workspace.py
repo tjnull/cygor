@@ -237,6 +237,9 @@ def app_data_dir() -> Path:
 
     Root (system service) -> /var/lib/cygor; otherwise ~/.cygor.
     """
+    override = os.getenv("CYGOR_DATA_DIR")
+    if override:
+        return Path(override).expanduser().resolve()
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return Path("/var/lib/cygor")
     return Path.home() / ".cygor"
@@ -247,7 +250,7 @@ def app_log_dir() -> Path:
 
     Root (system service) -> /var/log/cygor; otherwise ~/.cygor/logs.
     """
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
+    if not os.getenv("CYGOR_DATA_DIR") and hasattr(os, "geteuid") and os.geteuid() == 0:
         return Path("/var/log/cygor")
     return app_data_dir() / "logs"
 

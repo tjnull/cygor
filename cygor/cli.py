@@ -13,7 +13,7 @@ from pathlib import Path
 # Import colorama for colored output
 try:
     from colorama import Fore, Style, init
-    init(autoreset=True, strip=False)
+    init(autoreset=sys.stdout.isatty(), strip=False)
     HAS_COLORAMA = True
 except ImportError:
     # Fallback if colorama is not available
@@ -631,6 +631,12 @@ def main():
         sys.exit(0)
 
     cmd, cmd_args = rest[0], rest[1:]
+
+    if cmd == "--version":
+        from . import __version__
+
+        print(__version__)
+        return
 
     # --- Help flags ---
     if cmd in ("-h", "--help", "help"):

@@ -14,6 +14,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, List, Tuple
+from sqlalchemy import make_url
 
 logger = logging.getLogger(__name__)
 
@@ -1109,6 +1110,9 @@ class DatabaseManager:
             return self._initialize_from_url(env_url)
 
         # 2. Explicit backend from CLI flags
+        backend = backend or os.getenv("CYGOR_DB_BACKEND")
+        if backend == "sqlite" and not database:
+            return self._initialize_sqlite()
         if backend:
             adapter = self._select_adapter(
                 backend=backend, host=host, port=port, user=user,
@@ -1161,27 +1165,25 @@ class DatabaseManager:
         return self._initialize_sqlite()
 
     def _initialize_from_url(self, url: str) -> DatabaseInfo:
-        """Initialize database from explicit URL."""
-        if "postgresql" in url.lower():
-            # Extract connection details from URL
-            # Format: postgresql+psycopg_async://user:password@host:port/database
+        """Initialize database from an explicit SQLAlchemy URL."""
+        parsed = make_url(url)
+        backend = parsed.get_backend_name()
+        if backend == "postgresql":
+            # Explicit URLs bypass setup, so they can use quoted identifiers.
             adapter = PostgreSQLAdapter(auto_detect_port=False)
-            adapter._connection_url = url
-            self.adapter = adapter
-            self.info = DatabaseInfo(url=url, backend="postgresql")
-            logger.info(f"Using PostgreSQL from CYGOR_DB_URL")
-            return self.info
-        elif "sqlite" in url.lower():
-            # Extract path from URL
-            # Format: sqlite+aiosqlite:///path/to/db
-            db_path = url.split("///")[-1]
-            adapter = SQLiteAdapter(db_path=Path(db_path))
-            self.adapter = adapter
-            self.info = adapter.get_info()
-            logger.info(f"Using SQLite from CYGOR_DB_URL: {db_path}")
-            return self.info
         else:
-            raise ValueError(f"Unsupported database URL: {url}")
+            adapter = self._select_adapter(
+                backend, host=parsed.host, port=parsed.port, user=parsed.username,
+                password=parsed.password, database=parsed.database,
+            )
+        if adapter is None:
+            raise ValueError(f"Unsupported database backend: {backend}")
+        adapter._connection_url = url
+        self.adapter = adapter
+        self.info = DatabaseInfo(url=url, backend=backend, host=parsed.host,
+                                 port=parsed.port, database=parsed.database, user=parsed.username)
+        logger.info("Using %s from CYGOR_DB_URL", backend)
+        return self.info
 
     def _try_postgresql(self, auto_start: bool = False) -> Optional[DatabaseInfo]:
         """Try to initialize PostgreSQL connection with automatic fallback."""
